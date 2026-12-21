@@ -5,10 +5,8 @@ This repository hosts the documentation source for Wren:IDM.
 
 ## Conventions
 
-Conventions for writing Asciidoc and Antora documentation apply:
-
-* https://asciidoctor.org/docs/asciidoc-recommended-practices/
-* https://docs.antora.org/antora/latest/module-directory-names/
+The documentation follows the [Wren Security documentation conventions](https://github.com/WrenSecurity/wrensec-docs/wiki/Documentation-Conventions).
+This section describes only the conventions specific to this project.
 
 For component reference documentation, add the following description:
 

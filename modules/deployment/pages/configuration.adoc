@@ -1,0 +1,192 @@
+= Configuration Lifecycle
+
+This page describes how Wren:IDM loads, stores, and writes back the configuration of its services.
+It explains what happens when a configuration file is created, changed, or deleted, and when a configuration is changed through the REST API.
+
+Each Wren:IDM service is an OSGi component configured through the OSGi Configuration Admin service.
+Configuration Admin is the single source of truth at runtime.
+The configuration files in the `conf/` directory and the configuration stored in the repository are two views of that state, which Wren:IDM keeps in sync.
+
+
+[#configuration-sources]
+== Configuration Sources
+
+Configuration files::
+JSON files in the `conf/` directory of the project (for example `conf/sync.json`).
+Wren:IDM monitors the directory and applies changes while the server is running.
+
+Repository::
+Every configuration is persisted in the repository, so it survives a restart.
+In the JDBC repository, configurations are stored in the `configobjects` table.
+Each row holds the whole configuration as JSON in the `fullobject` column.
+
+REST API::
+The `config/` endpoint reads, creates, updates, patches, and deletes configurations at runtime.
+The Admin UI uses the same endpoint.
+
+Properties files::
+The `conf/boot/boot.properties`, `conf/system.properties`, and `conf/config.properties` files are not part of this lifecycle.
+They are read once at startup and are not monitored for changes.
+
+
+[#file-names]
+== Configuration File Names
+
+The name of a configuration file determines which service it configures.
+The file name without the `.json` extension is the service's persistent identifier (PID).
+
+* An unqualified name is prefixed with `org.forgerock.openidm.`.
+For example, `conf/audit.json` configures the PID `org.forgerock.openidm.audit`.
+* A name that starts with `org.` or `com.` is used as is.
+* If the name contains a hyphen (`-`), the part before the first hyphen is the factory PID and the rest is the instance name.
+This form is used for services that can have multiple instances.
+For example, `conf/provisioner.openicf-ldap.json` creates the `ldap` instance of the `provisioner.openicf` factory.
+
+The PID is also the ID of the configuration in the REST API.
+A single-instance configuration is available at `config/<pid>` and a factory instance at `config/<factory-pid>/<instance>`, for example `config/provisioner.openicf/ldap`.
+
+File content is read using the `UTF-8` encoding.
+To use a different encoding, set the `openidm.config.file.encoding` property.
+
+
+[#startup]
+== Startup
+
+Configuration processing at startup follows these steps:
+
+. The repository service starts using the `conf/repo.<type>.json` and `conf/datasource.<type>-<name>.json` files, which are read directly from the configuration directory.
+The repository has to be available before any other configuration can be loaded from it.
+. Configuration Admin loads the configurations stored in the repository.
+. Wren:IDM starts monitoring the configuration directory.
+The initial scan processes every file immediately.
+A file whose content differs from the stored configuration replaces it.
+A file whose content matches the stored configuration is ignored.
+
+As a result, configuration files in `conf/` take precedence over the stored configuration when the server starts.
+A configuration that exists in the repository but has no corresponding file stays active.
+
+
+[#file-changes]
+== Configuration File Changes
+
+The configuration directory is polled every 2 seconds by https://felix.apache.org/documentation/subprojects/apache-felix-file-install.html[Apache Felix File Install].
+Files ending with `.json` are handled by Wren:IDM.
+
+New or changed file::
+The file is parsed and compared with the current configuration.
+The comparison is based on the parsed JSON, so changes to formatting or property order alone are ignored, as are the `_id` and `_rev` properties.
+If the content differs, the new configuration is applied, persisted in the repository, and the affected service is reconfigured.
++
+If the file is not valid JSON, a warning is logged and the current configuration stays in effect.
+
+Deleted file::
+The corresponding configuration is deleted and also removed from the repository.
+Services that require a configuration are deactivated.
+
+
+[#rest-changes]
+== Configuration Changes Through REST
+
+A configuration created, updated, patched, or deleted through the `config/` endpoint is applied immediately and persisted in the repository.
+In a cluster, the change is also sent to the other nodes as a cluster event.
+
+By default, the change is also written back to the configuration file:
+
+* A created or updated configuration is written to the file it was loaded from.
+If there is no such file, a new file is created, named after the PID as described in <<file-names>>.
+* A deleted configuration also deletes its configuration file.
+
+The written file contains the whole configuration, pretty-printed, so the original formatting of the file is not preserved.
+A file is only rewritten when its content differs from the configuration.
+
+The REST API returns the configuration as stored, without resolving the property placeholders described in <<property-substitution>>.
+
+
+[#config-save]
+=== Disabling Write-back
+
+To keep the configuration files unchanged, set the following property in `conf/config.properties`:
+
+[source,properties]
+----
+felix.fileinstall.enableConfigSave=false
+----
+
+With write-back disabled, configuration changes made through REST or the Admin UI are applied and persisted in the repository, but the files in `conf/` are not modified.
+A changed configuration file still overrides the stored configuration at the next startup or as soon as the file is modified again.
+
+NOTE: Wren:IDM 7.2.0 and earlier ignored this property.
+See xref:upgrade.adoc[Upgrade Guide] for details.
+
+
+[#encryption]
+== Encryption of Sensitive Values
+
+Sensitive configuration properties, such as passwords and secrets, are encrypted automatically when a configuration is loaded from a file or received through REST.
+Plaintext values are replaced with encrypted `$crypto` values.
+Values that are already encrypted are left unchanged.
+See xref:components:crypto.adoc#_configuration_file_protection[Crypto Service] for details.
+
+When write-back is enabled, the encrypted values are written back to the configuration file.
+A plaintext password put into a configuration file is replaced with its encrypted form within a few seconds.
+
+The service that owns a configuration declares which properties are sensitive.
+If a configuration file is processed before that service is available, the configuration is held back and applied as soon as the service's metadata is available, so a sensitive value is never stored in plaintext.
+
+
+[#property-substitution]
+== Property Substitution
+
+String values in a configuration can contain property placeholders in the form `&{property.name}`, for example:
+
+[source,json]
+----
+{
+    "workflowDirectory" : "&{launcher.project.location}/workflow"
+}
+----
+
+Placeholders are resolved when a service reads its configuration, not when the configuration is loaded.
+The configuration files, the repository, and the REST API keep the placeholders unresolved.
+Properties are looked up in the Java system properties (including those set in `conf/system.properties`), then in `conf/boot/boot.properties`.
+
+
+[#settings]
+== Settings
+
+The following properties control configuration handling.
+Set them as Java system properties, for example in `conf/system.properties` or on the command line through the `OPENIDM_OPTS` environment variable.
+
+[cols="2,1,3",options="header"]
+|===
+| Property | Default | Description
+
+| `openidm.fileinstall.enabled`
+| `true`
+| Whether the configuration directory is monitored.
+When set to `false`, configuration files are not read, except for the repository configuration needed to start, and the configuration comes only from the repository and the REST API.
+
+| `openidm.fileinstall.dir`
+| `conf`
+| Configuration directory, relative to the project directory.
+
+| `openidm.fileinstall.poll`
+| `2000`
+| Polling interval in milliseconds.
+
+| `openidm.fileinstall.filter`
+| `.\*\.cfg\|.*\.json`
+| Regular expression that selects the monitored files.
+
+| `openidm.config.repo.enabled`
+| `true`
+| Whether configurations are persisted in the repository.
+When set to `false`, configurations are kept only in memory and are lost on shutdown, so they are reloaded from the configuration files at every startup.
+
+| `openidm.config.file.encoding`
+| `UTF-8`
+| Character encoding of configuration files.
+|===
+
+The `felix.fileinstall.enableConfigSave` property is different: it is set in `conf/config.properties`.
+See <<config-save>>.

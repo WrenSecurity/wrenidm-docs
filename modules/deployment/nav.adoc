@@ -1,2 +1,3 @@
 * Deployment Guide
+** xref:configuration.adoc[]
 ** xref:upgrade.adoc[Upgrade Guide]
